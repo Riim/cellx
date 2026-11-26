@@ -68,7 +68,7 @@ export declare const Cell_runtimeState: {
 };
 export declare function checkDependencies(node: IReactiveNode): boolean;
 export declare function enqueueEffect(node: IReactiveNode): void;
-export declare function trimDependencies(node: IReactiveNode): void;
+export declare function trimDependencies(node: IReactiveNode, finishedPull: boolean): void;
 export declare class Cell<Value = any, Context = any> implements IReactiveNode {
     static get pulling(): boolean;
     readonly context: Context;
@@ -104,6 +104,7 @@ export declare class Cell<Value = any, Context = any> implements IReactiveNode {
     protected _activate(): void;
     protected _deactivate(): void;
     protected _invalidateDependents(waiting?: ILink, state?: Flags): void;
+    invalidate(): this;
     actualize(): this;
     _actualize(waiting?: ILink): boolean;
     get value(): Value;

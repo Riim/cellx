@@ -58,7 +58,7 @@ var EffectNode = class {
       Cell_runtimeState.currentCell = prevCell;
       this._flags &= -9;
       if (!(this._flags & 16)) this._currentDependency = null;
-      trimDependencies(this);
+      trimDependencies(this, true);
       if (this._flags & 3) enqueueEffect(this);
     }
   }
@@ -68,7 +68,7 @@ var EffectNode = class {
     this._flags &= -20;
     if (this._flags & 8) for (var link = this._nextDependency; link; link = link._nextDependency) link.dependency._deleteDependent(link);else {
       this._currentDependency = null;
-      trimDependencies(this);
+      trimDependencies(this, false);
     }
     return this;
   }
@@ -155,7 +155,22 @@ function tracked(fn) {
 function isPromiseLike(value) {
   return !!value && typeof value["then"] === "function";
 }
+var linkPool = null;
+var linkPoolSize = 0;
+var activationDepth = 0;
 function createLink(dependency, prevDependency, nextDependency, dependent) {
+  if (linkPool) {
+    var link = linkPool;
+    linkPool = link._nextDependency;
+    linkPoolSize--;
+    link.dependency = dependency;
+    link._prevDependency = prevDependency;
+    link._nextDependency = nextDependency;
+    link.dependent = dependent;
+    link.dependencyVersion = dependency._version;
+    link.dependentPullVersion = dependent._pullVersion;
+    return link;
+  }
   return {
     dependency,
     _prevDependency: prevDependency,
@@ -193,15 +208,23 @@ function enqueueEffect(node) {
     scheduleRelease();
   }
 }
-function trimDependencies(node) {
+function trimDependencies(node, finishedPull) {
   var current = node._currentDependency;
   var link = (current ?? node)._nextDependency;
   if (link) {
+    var canRecycle = activationDepth === 0 && (finishedPull || !(node._flags & 4));
     (current ?? node)._nextDependency = null;
     do {
       var next = link._nextDependency;
       link.dependency._deleteDependent(link);
       link._prevDependency = link._nextDependency = null;
+      if (canRecycle && linkPoolSize < 10) {
+        var freeLink = link;
+        freeLink.dependency = freeLink.dependent = freeLink._prevDependent = freeLink._nextDependent = freeLink.prevDependents = null;
+        freeLink._nextDependency = linkPool;
+        linkPool = freeLink;
+        linkPoolSize++;
+      }
       link = next;
     } while (link);
   }
@@ -322,9 +345,14 @@ var Cell = class {
     if (this._flags & 16) return;
     this._flags |= 16;
     this._scheduleObservation(true);
-    for (var dependency = this._nextDependency; dependency; dependency = dependency._nextDependency) {
-      dependency.dependency._addDependent(dependency);
-      if (!(this._flags & 16)) break;
+    activationDepth++;
+    try {
+      for (var dependency = this._nextDependency; dependency; dependency = dependency._nextDependency) {
+        dependency.dependency._addDependent(dependency);
+        if (!(this._flags & 16)) break;
+      }
+    } finally {
+      activationDepth--;
     }
   }
   _deactivate() {
@@ -354,6 +382,13 @@ var Cell = class {
       list.prevDependents = null;
       state = 1;
     }
+  }
+  invalidate() {
+    var globalVersion = ++Cell_runtimeState.globalVersion;
+    if ((this._flags & 19) === 16 || this._globalVersion === globalVersion - 1) this._globalVersion = globalVersion;
+    this._version++;
+    this._invalidateDependents();
+    return this;
   }
   actualize() {
     var prevCell = Cell_runtimeState.currentCell;
@@ -486,7 +521,7 @@ var Cell = class {
       this._flags &= -9;
       Cell_runtimeState.currentCell = prevCell;
       Cell_runtimeState.pulling--;
-      trimDependencies(this);
+      trimDependencies(this, true);
     }
     if (globalVersion !== (this._globalVersion = Cell_runtimeState.globalVersion)) this._flags |= 1;
     if (this._async && !(error instanceof WaitError)) this._appliedPullId = pullId;
