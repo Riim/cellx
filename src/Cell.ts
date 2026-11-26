@@ -94,12 +94,38 @@ export interface ILink {
 	prevDependents: ILink | null;
 }
 
+type TFreeLink = Omit<ILink, 'dependency' | '_nextDependency' | 'dependent'> & {
+	dependency: Cell | null;
+	_nextDependency: TFreeLink | null;
+	dependent: IReactiveNode | null;
+};
+
+let linkPool: TFreeLink | null = null;
+let linkPoolSize = 0;
+let activationDepth = 0;
+
 function createLink(
 	dependency: Cell,
 	prevDependency: ILink | null,
 	nextDependency: ILink | null,
 	dependent: IReactiveNode
 ): ILink {
+	if (linkPool) {
+		let link = linkPool;
+
+		linkPool = link._nextDependency;
+		linkPoolSize--;
+
+		link.dependency = dependency;
+		link._prevDependency = prevDependency;
+		link._nextDependency = nextDependency;
+		link.dependent = dependent;
+		link.dependencyVersion = dependency._version;
+		link.dependentPullVersion = dependent._pullVersion;
+
+		return link as ILink;
+	}
+
 	return {
 		dependency,
 		_prevDependency: prevDependency,
@@ -154,11 +180,16 @@ export function enqueueEffect(node: IReactiveNode): void {
 	}
 }
 
-export function trimDependencies(node: IReactiveNode): void {
+export function trimDependencies(node: IReactiveNode, finishedPull: boolean): void {
 	let current = node._currentDependency;
 	let link = (current ?? node)._nextDependency;
 
 	if (link) {
+		let canRecycle =
+			activationDepth === 0 &&
+			// !(node._flags & Flags.PULLING) &&
+			(finishedPull || !(node._flags & Flags.CHECKING));
+
 		(current ?? node)._nextDependency = null;
 
 		do {
@@ -166,6 +197,22 @@ export function trimDependencies(node: IReactiveNode): void {
 
 			link.dependency._deleteDependent(link);
 			link._prevDependency = link._nextDependency = null;
+
+			if (canRecycle && linkPoolSize < 10) {
+				let freeLink = link as TFreeLink;
+
+				freeLink.dependency =
+					freeLink.dependent =
+					freeLink._prevDependent =
+					freeLink._nextDependent =
+					freeLink.prevDependents =
+						null;
+				freeLink._nextDependency = linkPool;
+
+				linkPool = freeLink;
+				linkPoolSize++;
+			}
+
 			link = next;
 		} while (link);
 	}
@@ -391,16 +438,22 @@ export class Cell<Value = any, Context = any> implements IReactiveNode {
 
 		this._scheduleObservation(true);
 
-		for (
-			let dependency = this._nextDependency;
-			dependency;
-			dependency = dependency._nextDependency
-		) {
-			dependency.dependency._addDependent(dependency);
+		activationDepth++;
 
-			if (!(this._flags & Flags.ACTIVE)) {
-				break;
+		try {
+			for (
+				let dependency = this._nextDependency;
+				dependency;
+				dependency = dependency._nextDependency
+			) {
+				dependency.dependency._addDependent(dependency);
+
+				if (!(this._flags & Flags.ACTIVE)) {
+					break;
+				}
 			}
+		} finally {
+			activationDepth--;
 		}
 	}
 
@@ -692,7 +745,7 @@ export class Cell<Value = any, Context = any> implements IReactiveNode {
 			this._flags &= ~Flags.PULLING;
 			Cell_runtimeState.currentCell = prevCell;
 			Cell_runtimeState.pulling--;
-			trimDependencies(this);
+			trimDependencies(this, true);
 		}
 
 		if (globalVersion !== (this._globalVersion = Cell_runtimeState.globalVersion)) {

@@ -84,7 +84,7 @@ class EffectNode<Context> implements IReactiveNode {
 				this._currentDependency = null;
 			}
 
-			trimDependencies(this);
+			trimDependencies(this, true);
 
 			// Вложенный release мог уже забрать запись очереди у ещё выполняющегося effect.
 			if (this._flags & (Flags.DIRTY | Flags.PENDING)) {
@@ -108,7 +108,7 @@ class EffectNode<Context> implements IReactiveNode {
 			}
 		} else {
 			this._currentDependency = null;
-			trimDependencies(this);
+			trimDependencies(this, false);
 		}
 
 		return this;
