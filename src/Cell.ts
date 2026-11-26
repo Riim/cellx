@@ -512,6 +512,22 @@ export class Cell<Value = any, Context = any> implements IReactiveNode {
 		}
 	}
 
+	invalidate(): this {
+		let globalVersion = ++Cell_runtimeState.globalVersion;
+
+		if (
+			(this._flags & (Flags.ACTIVE | Flags.DIRTY | Flags.PENDING)) === Flags.ACTIVE ||
+			this._globalVersion === globalVersion - 1
+		) {
+			this._globalVersion = globalVersion;
+		}
+
+		this._version++;
+		this._invalidateDependents();
+
+		return this;
+	}
+
 	actualize(): this {
 		let prevCell = Cell_runtimeState.currentCell;
 		Cell_runtimeState.currentCell = null;
